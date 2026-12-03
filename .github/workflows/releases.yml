@@ -3,157 +3,146 @@ name: releases
 on:
   push:
     branches: [ main ]
+  pull_request:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag for the new release. Use semantic versioning e.g. v1.0.0. Leave empty to only update the latest build.'
+        description: 'Release tag, e.g. 1.1. Leave empty to only build.'
         type: string
         required: false
         default: ''
+      name:
+        description: 'Release title. Defaults to the tag.'
+        type: string
+        required: false
+        default: ''
+      commit:
+        description: 'Commit to build and tag. Defaults to the tag, or the selected branch.'
+        type: string
+        required: false
+        default: ''
+      latest:
+        description: 'Mark as the latest release.'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
-  checks: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  tag:
-    name: prepare tag
+  prepare:
+    name: prepare
     if: ${{ github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ env.version }}
-      buildTime: ${{ env.buildTime }}
+      sha: ${{ steps.meta.outputs.sha }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Set version
+      - name: Resolve commit and tag
+        id: meta
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_COMMIT: ${{ inputs.commit }}
         run: |
-          if [ "${{ github.event.inputs.tag }}" != "" ]; then
-            echo "version=${{ github.event.inputs.tag }}" >> $GITHUB_ENV
+          set -euo pipefail
+          sha="$(git rev-parse "${INPUT_COMMIT:-$GITHUB_SHA}^{commit}")"
+          if [ -n "${INPUT_TAG:-}" ]; then
+            # A tag pushed beforehand is released as it is.
+            if git rev-parse -q --verify "refs/tags/$INPUT_TAG" >/dev/null; then
+              tagged="$(git rev-parse "refs/tags/$INPUT_TAG^{commit}")"
+              if [ -n "${INPUT_COMMIT:-}" ] && [ "$tagged" != "$sha" ]; then
+                echo "Tag $INPUT_TAG points to $tagged, not $sha." >&2
+                exit 1
+              fi
+              sha="$tagged"
+            fi
+            echo "version=$INPUT_TAG" >> "$GITHUB_OUTPUT"
           else
-            echo "version=latest" >> $GITHUB_ENV
+            echo "version=dev" >> "$GITHUB_OUTPUT"
           fi
-          echo "buildTime=$(date '+%Y.%m.%d')" >> $GITHUB_ENV
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   build:
-    name: build & release
-    if: ${{ github.actor != 'dependabot[bot]' }}
-    needs: tag
+    name: build (${{ matrix.cfg.runner_os }})
+    needs: prepare
     strategy:
+      fail-fast: false
       matrix:
         cfg:
           - runner_os: windows
             os: windows-2022
           - runner_os: linux
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - runner_os: macos
-            os: macos-14
+            os: macos-15
     runs-on: ${{ matrix.cfg.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
-      - name: Install build dependencies
+      - name: Build standalone binary
         shell: bash
         run: |
           python -m pip install --upgrade pip
           pip install pyinstaller
-
-      - name: Build standalone binary with PyInstaller
-        shell: bash
-        run: |
           pyinstaller --onefile --name screenpack-updater screenpack-updater.py
-          ls -R
 
-      - name: Prepare release artifact
-        id: artifacts
+      - name: Package
         shell: bash
         run: |
-          echo "Preparing files for deployment"
           mkdir -p deploy
-
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cp dist/screenpack-updater.exe deploy/
-          else
-            cp dist/screenpack-updater deploy/
-          fi
-
-          # Optional: include README if present
-          if [ -f README.md ]; then
-            cp README.md deploy/
-          fi
-
+          cp dist/screenpack-updater* deploy/
+          cp README.md deploy/
+          name="screenpack-updater-${{ needs.prepare.outputs.version }}-${{ matrix.cfg.runner_os }}.zip"
           cd deploy
-
-          if [ "${{ github.event.inputs.tag }}" = "" ]; then
-            ARTIFACT_NAME=screenpack-updater-${{ matrix.cfg.runner_os }}.zip
-          else
-            ARTIFACT_NAME=screenpack-updater-${{ needs.tag.outputs.version }}-${{ matrix.cfg.runner_os }}.zip
-          fi
-
-          echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
-
           if [ "$RUNNER_OS" = "Windows" ]; then
-            "/c/Program Files/7-Zip/7z.exe" a "../$ARTIFACT_NAME" *
+            7z a "../$name" *
           else
-            zip -r "../$ARTIFACT_NAME" *
+            zip -r "../$name" *
           fi
 
-          echo "Successfully prepared assets for deployment"
-
-      - name: Update latest release
-        if: "${{ github.event.inputs.tag == '' }}"
-        uses: ncipollo/release-action@v1
+      - uses: actions/upload-artifact@v7
         with:
-          #token: ${{ secrets.IKEMEN_TOKEN }}
-          allowUpdates: true
-          artifactErrorsFailBuild: true
-          artifacts: "${{ steps.artifacts.outputs.artifact }}"
-          body: |
-            This release is built automatically from the latest commit. It may contain experimental or unstable changes.
-          draft: false
-          generateReleaseNotes: false
-          makeLatest: false
-          name: latest
-          omitBody: false
-          omitBodyDuringUpdate: false
-          omitDraftDuringUpdate: true
-          omitName: false
-          omitNameDuringUpdate: true
-          omitPrereleaseDuringUpdate: true
-          prerelease: true
-          removeArtifacts: false
-          replacesArtifacts: true
-          skipIfReleaseExists: false
-          tag: latest
-          updateOnlyUnreleased: false
+          name: ${{ matrix.cfg.runner_os }}
+          path: screenpack-updater-*.zip
+          if-no-files-found: error
 
-      - name: Create tagged Release
-        if: "${{ github.event.inputs.tag != '' }}"
-        uses: ncipollo/release-action@v1
+  release:
+    name: release
+    if: ${{ inputs.tag != '' }}
+    needs: [ prepare, build ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
         with:
-          #token: ${{ secrets.IKEMEN_TOKEN }}
-          allowUpdates: true
+          path: dist
+          merge-multiple: true
+
+      - name: Create release
+        uses: ncipollo/release-action@v1.21.0
+        with:
+          token: ${{ secrets.IKEMEN_TOKEN }}
+          tag: ${{ inputs.tag }}
+          commit: ${{ needs.prepare.outputs.sha }}
+          name: ${{ inputs.name || inputs.tag }}
+          artifacts: dist/*.zip
           artifactErrorsFailBuild: true
-          artifacts: "${{ steps.artifacts.outputs.artifact }}"
-          draft: false
           generateReleaseNotes: true
-          makeLatest: true
-          name: ${{ needs.tag.outputs.version }}
-          omitBody: false
-          omitBodyDuringUpdate: true
-          omitDraftDuringUpdate: true
-          omitName: false
-          omitNameDuringUpdate: true
-          omitPrereleaseDuringUpdate: true
-          prerelease: false
-          removeArtifacts: false
-          replacesArtifacts: true
-          skipIfReleaseExists: false
-          tag: ${{ needs.tag.outputs.version }}
-          updateOnlyUnreleased: false
+          makeLatest: ${{ inputs.latest }}
+          allowUpdates: false
