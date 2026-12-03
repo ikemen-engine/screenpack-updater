@@ -1,7 +1,7 @@
 """
 screenpack-updater.py
 
-Updates Ikemen GO screenpacks (system.def) to newer engine versions.
+Updates Ikemen GO screenpacks (system.def) and storyboards to newer engine versions.
 
 Usage:
   screenpack-updater.py [options] <file> [<file> ...]
@@ -644,7 +644,65 @@ def insert_before_tail(sec, lines):
 # 1.1
 # ---------------------------------------------------------------------------
 
+# Engine buttons of 1.0 key lists. Names are case-sensitive: d is the D button, D is down.
+KEY_TOKENS = {
+    "a": "BTN:a", "b": "BTN:b", "c": "BTN:c", "x": "BTN:x", "y": "BTN:y", "z": "BTN:z",
+    "d": "BTN:d", "w": "BTN:w", "s": "BTN:start", "m": "BTN:menu",
+    "U": "BTN:up", "D": "BTN:down", "L": "BTN:left", "B": "BTN:left", "R": "BTN:right", "F": "BTN:right",
+}
+
+# 1.0 key settings whose action has another name.
+ACTION_RENAMES_11 = {
+    "challenger info": {"key": "action"},
+    "infobox": {"keycode": "action"},
+    "continue screen": {"skip.key": "cancel.action"},
+    "dialogue info": {"skip.key": "done.action"},
+    "victory screen": {"skip.key": "done.action"},
+    "win screen": {"cancel.key": "done.action"},
+    "survival results screen": {"cancel.key": "done.action"},
+    "time attack results screen": {"cancel.key": "done.action"},
+    "vs screen": {"skip.key": "order.done.action"},
+    "hiscore info": {"cancel.key": "done.action"},
+    "scenedef": {"key.skip": "skip.action", "key.cancel": "cancel.action"},
+}
+
+DELETES_11 = [
+    (("select info",), r"^stage\.randomselect$", "Random follows select.def randomselect lines"),
+    (("hiscore info",), r"^timer\.displaytime$", ""),
+    (("warning info",), r"^text\.(keys|pad|reload|noreload)\.", "removed with Key Config"),
+    (("option info",), r"^keymenu\.", "Key Config is replaced by Input Settings"),
+    (("option info",), r"^menu\.item\.(info|value\.conflict)\.", "removed with Key Config"),
+    (("option info",), r"^menu\.valuename\.(esc|f|page)$", "removed with Key Config"),
+    (("option info", "pause menu", "training pause menu"), r"^menu\.itemname\.(.+\.)?(keyboard|gamepad)$",
+     "Key Config is replaced by Input Settings"),
+    (("title info", "option info"), r"^textinput\.(?!.+\.text$)", "text prompts use [Keyboard Info]"),
+    (("pause menu", "training pause menu"), r"^movelist\.(glyphs|overlay)\.", "movelists use the pause menu layout"),
+]
+
+# Movelist layout params that move to movelist.menu.*. Movelists now inherit the pause menu
+# look, so these are written commented out.
+MOVELIST_11 = [
+    (r"^movelist\.text\.(?!offset$|text$)(.+)$", "movelist.menu.item.\\1"),
+    (r"^movelist\.arrow\.(up|down)\.(.+)$", "movelist.menu.arrow.\\1.\\2"),
+    (r"^movelist\.window\.(.+)$", "movelist.menu.window.\\1"),
+]
+
 DEFAULT_FONTS_10 = {"font2": "f-6x9.def", "font3": "jg.fnt"}
+
+
+def convert_tokens(value, keycode):
+    tokens = []
+    for t in re.split(r"[,&]", unquote(value)[1].replace('"', "").replace("$", "")):
+        t = t.strip()
+        if not t:
+            continue
+        if keycode:
+            t = t if t.upper().startswith("KEY:") else f"KEY:{t}"
+        else:
+            t = KEY_TOKENS.get(t, t)
+        if t not in tokens:
+            tokens.append(t)
+    return ", ".join(tokens)
 
 
 def step_11(p):
@@ -653,6 +711,33 @@ def step_11(p):
     p.rename(("option info",), r"^menu\.valuename\.(yes|enabled)$", "menu.valuename.on")
     p.rename(("option info",), r"^menu\.valuename\.(no|disabled)$", "menu.valuename.off")
     add_default_fonts(p)
+
+    for bases, pattern, why in DELETES_11:
+        p.delete(bases, pattern, why)
+
+    p.rename(("vs screen",), r"^orderselect\.enabled$", "order.enabled")
+    p.rename(("vs screen",), r"^done\.time$", "order.done.time")
+    p.rename(("vs screen",), r"^timer\.(.+)$", "order.timer.\\1")
+    p.rename(("select info",), r"^paletteselect$", "palette.select")
+
+    # Pause menus have Battle Controls instead of the Button Config submenu.
+    for sec in p.sections("pause menu", "training pause menu"):
+        out = []
+        for ln in sec.lines:
+            if ln.key is not None and re.match(r"^menu\.itemname\.menuinput\.", ln.key, re.I):
+                p.note(sec, f"removed {ln.key} (Battle Controls replace Button Config)")
+                continue
+            if ln.key is not None and ln.lkey == "menu.itemname.menuinput":
+                if sec.has("menu.itemname.buttonsetup"):
+                    p.note(sec, f"removed {ln.key}")
+                    continue
+                p.note(sec, f"{ln.key} -> menu.itemname.buttonsetup")
+                ln.set(key="menu.itemname.buttonsetup")
+            out.append(ln)
+        sec.lines = out
+
+    convert_movelists(p)
+    convert_actions(p)
 
 
 def add_default_fonts(p):
@@ -680,6 +765,97 @@ def add_default_fonts(p):
             p.note(sec, f"added {n.key} = {n.value} (1.0 default)")
 
 
+def convert_movelists(p):
+    for sec in p.sections("pause menu", "training pause menu"):
+        old = [ln for ln in sec.keys() if re.match(r"^movelist\.(pos|text\.|arrow\.|window\.)", ln.key, re.I)]
+        if not old:
+            continue
+        # The title was placed from movelist.pos. It's placed from the screen corner now.
+        pos = sec.get("movelist.pos")
+        title = sec.get("movelist.title.offset")
+        px, py = parse_pair(pos.value, 0.0) if pos else (10.0, 20.0)
+        tx, ty = parse_pair(title.value, 0.0) if title else (150.0, 0.0)
+        if pos is not None or title is not None:
+            value = fmt_pair(px + tx, py + ty)
+            if title is not None:
+                p.note(sec, f"movelist.title.offset: {title.value.strip()} -> {value} (no longer relative to movelist.pos)")
+                title.set(value=value)
+            else:
+                i = sec.lines.index(pos)
+                sec.lines.insert(i, Line.new("movelist.title.offset", value, like=pos, comment=""))
+                p.note(sec, f"added movelist.title.offset = {value} (no longer relative to movelist.pos)")
+        # Rows started at movelist.pos + movelist.text.offset.
+        text = sec.get("movelist.text.offset")
+        ox, oy = parse_pair(text.value, 0.0) if text else (0.0, 12.0)
+        out = []
+        for ln in sec.lines:
+            if ln in (pos, text):
+                if ln is pos and not sec.has("movelist.menu.pos"):
+                    value = fmt_pair(px + ox, py + oy)
+                    out.append(Line.new("movelist.menu.pos", value, like=ln, commented=True))
+                    p.note(sec, f"movelist.pos, movelist.text.offset -> ;movelist.menu.pos = {value}")
+                continue
+            out.append(ln)
+        sec.lines = out
+        p.delete((sec.base,), r"^movelist\.text\.text$", "movelist rows show the movelist lines")
+        for pattern, target in MOVELIST_11:
+            p.rename((sec.base,), pattern, target, comment_out=True)
+    p.rename(("pause menu", "training pause menu"), r"^movelist\.title\.uppercase$", "movelist.menu.title.uppercase")
+
+
+def convert_actions(p):
+    """.key and .keycode settings -> commented-out .action. The engine defaults apply, and the
+    old buttons stay one uncomment away."""
+    for sec in p.doc.sections:
+        if sec.header is None:
+            continue
+        renames = ACTION_RENAMES_11.get(sec.base, {})
+        written = {}
+        palette = None
+        out = []
+        for ln in sec.lines:
+            if ln.key is None:
+                out.append(ln)
+                continue
+            lk = ln.lkey
+            target = renames.get(lk)
+            keycode = lk.endswith("keycode")
+            if target is None:
+                if lk.endswith(".key"):
+                    target = ln.key[:-4] + ".action"
+                elif lk.endswith(".keycode"):
+                    target = ln.key[:-8] + ".action"
+                else:
+                    out.append(ln)
+                    continue
+            value = convert_tokens(ln.value, keycode)
+            tl = target.lower()
+            if sec.has(target):
+                p.log(f"[{sec.name}] removed {ln.key}: {target} is already defined")
+                p.changes += 1
+                continue
+            if tl in written:
+                # Two old keys for one action: keep both button lists.
+                prev = written[tl]
+                merged = ", ".join(dict.fromkeys([t.strip() for t in (prev.value + "," + value).split(",") if t.strip()]))
+                prev.set(value=merged)
+                p.note(sec, f"{ln.key} -> ;{target} (merged)")
+                continue
+            new = Line.new(target, value, like=ln, commented=True)
+            written[tl] = new
+            p.note(sec, f"{ln.key} -> ;{target} = {value}")
+            out.append(new)
+            # 1.0 picked the palette with the confirm button. Show how to keep that.
+            if sec.base == "select info" and lk == "done.key" and len(value.split(",")) > 1:
+                palette = (new, value)
+        sec.lines = out
+        if palette is not None and not sec.has("palette.action"):
+            new, value = palette
+            i = sec.lines.index(new)
+            sec.lines.insert(i + 1, Line.new("palette.action", value, like=new, commented=True, comment=""))
+            p.note(sec, f"added ;palette.action = {value}")
+
+
 # ---------------------------------------------------------------------------
 # Files and versions
 # ---------------------------------------------------------------------------
@@ -700,6 +876,8 @@ def file_kind(doc):
     names = {s.base for s in doc.sections if s.header is not None}
     if names & {"title info", "select info", "option info", "vs screen"}:
         return "screenpack"
+    if "scenedef" in names:
+        return "storyboard"
     return None
 
 
@@ -729,8 +907,14 @@ def update(data, target, assume=None, log=print):
     doc = Document(data)
     kind = file_kind(doc)
     if kind is None:
-        return None, "not a screenpack file, nothing changed"
+        return None, "not a screenpack or storyboard file, nothing changed"
     p = Patch(doc, log)
+    if kind == "storyboard":
+        if vtuple(target) >= (1, 1):
+            convert_actions(p)
+        if not p.changes:
+            return None, "storyboard is up to date"
+        return doc.encode(), f"storyboard updated ({p.changes} changes)"
 
     raw, current = detect_version(doc)
     if assume is not None:
@@ -796,7 +980,7 @@ def pick_files():
     root.withdraw()
     root.update()
     paths = filedialog.askopenfilenames(
-        title="Select screenpack files to update (system.def)",
+        title="Select screenpack files to update (system.def, storyboards)",
         filetypes=[("Screenpack files", "*.def"), ("INI files", "*.ini"), ("All files", "*.*")],
     )
     root.destroy()
@@ -810,7 +994,7 @@ def main(argv=None):
     except Exception:
         pass
 
-    parser = argparse.ArgumentParser(description="Update Ikemen GO screenpacks (system.def).")
+    parser = argparse.ArgumentParser(description="Update Ikemen GO screenpacks (system.def) and storyboards.")
     parser.add_argument("paths", nargs="*", help="files to update")
     parser.add_argument("--target", choices=VERSIONS, help=f"version to update to (default {LATEST})")
     parser.add_argument("--from", dest="assume", choices=VERSIONS[:-1],

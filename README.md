@@ -1,6 +1,6 @@
 # screenpack-updater
 
-Updates Ikemen GO screenpacks (`system.def`) to newer engine versions. It renames, converts and removes parameters that changed, then sets `[Info]` `ikemenversion` to the version it updated to.
+Updates Ikemen GO screenpacks (`system.def`) and storyboards to newer engine versions. It renames, converts and removes parameters that changed, then sets `[Info]` `ikemenversion` to the version it updated to.
 
 A screenpack goes through every update newer than its `ikemenversion`, oldest first. A file without `ikemenversion` counts as older than 1.0. Parameters the file already defines are never overwritten, so updating a file twice keeps its values.
 
@@ -9,13 +9,13 @@ The changes are listed in the Ikemen GO docs: [Updating to 1.0](https://github.c
 ## Usage
 
 ### Windows
-Run `screenpack-updater.exe`. A file picker opens; select the screenpack's `system.def`. You can also drop the file on the executable.
+Run `screenpack-updater.exe`. A file picker opens; select `system.def`, and any storyboards you want to update too. You can also drop the files on the executable.
 
 For each screenpack a menu asks which version to update to. A screenpack without `ikemenversion` that was already made for 1.0 can be updated to 1.1 directly.
 
 ### macOS / Linux
 ```bash
-./screenpack-updater path/to/system.def
+./screenpack-updater path/to/system.def [path/to/intro.def ...]
 ```
 
 ### Options
@@ -26,4 +26,10 @@ For each screenpack a menu asks which version to update to. A screenpack without
 
 Each updated file is saved next to a backup: `system.def.bak`, or `system.def.bak2` and so on if a backup already exists.
 
-Files other than `system.def`, such as `select.def` and `fight.def`, are not changed.
+## What 1.1 changes
+
+- `.key` and `.keycode` parameters become `.action` parameters, written commented out. The new defaults then apply: A confirms, B goes back. Uncomment a line to keep the old buttons.
+- Movelist layout parameters are written commented out as their `movelist.menu.*` names, so movelists use the pause menu look.
+- Removed parameters, such as Key Config's, are deleted.
+
+Files other than `system.def` and storyboards, such as `select.def` and `fight.def`, are not changed.
