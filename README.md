@@ -1,13 +1,17 @@
 # screenpack-updater
 
-Updates Ikemen GO screenpacks (`system.def`) made for older engine versions to Ikemen GO 1.0. It renames, converts and removes parameters that changed, then sets `[Info]` `ikemenversion = 1.0`. A file that already has `ikemenversion` 1.0 or newer is left alone.
+Updates Ikemen GO screenpacks (`system.def`) to newer engine versions. It renames, converts and removes parameters that changed, then sets `[Info]` `ikemenversion` to the version it updated to.
 
-Parameters the file already defines are never overwritten, so updating a file twice keeps its values. The changes are listed in [Updating to 1.0](https://github.com/ikemen-engine/Ikemen-GO/wiki/Updating-to-1.0).
+A screenpack goes through every update newer than its `ikemenversion`, oldest first. A file without `ikemenversion` counts as older than 1.0. Parameters the file already defines are never overwritten, so updating a file twice keeps its values.
+
+The changes are listed in the Ikemen GO docs: [Updating to 1.0](https://github.com/ikemen-engine/Ikemen-GO/wiki/Updating-to-1.0) and [Updating to 1.1](https://github.com/ikemen-engine/Ikemen-GO/wiki/Updating-to-1.1).
 
 ## Usage
 
 ### Windows
 Run `screenpack-updater.exe`. A file picker opens; select the screenpack's `system.def`. You can also drop the file on the executable.
+
+For each screenpack a menu asks which version to update to. A screenpack without `ikemenversion` that was already made for 1.0 can be updated to 1.1 directly.
 
 ### macOS / Linux
 ```bash
@@ -15,6 +19,8 @@ Run `screenpack-updater.exe`. A file picker opens; select the screenpack's `syst
 ```
 
 ### Options
+- `--target 1.0|1.1`: version to update to. Without it, a console run shows the menu, other runs update to the latest version.
+- `--from 1.0`: treat the files as this version, for a screenpack without `ikemenversion`.
 - `--stdout`: print the result instead of changing the file.
 - `--quiet`: only print the summary.
 

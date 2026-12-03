@@ -12,7 +12,8 @@ then marked with the version of the last step. A file without ikemenversion coun
 as older than 1.0. Rules never overwrite a parameter the file already defines, so a
 file that is patched twice keeps its values.
 
-Windows: started without arguments, a file picker opens.
+Windows: started without arguments, a file picker opens. In a console, a menu asks
+which version to update to.
 """
 
 import argparse
@@ -21,7 +22,7 @@ import re
 import shutil
 import sys
 
-VERSIONS = ["1.0"]
+VERSIONS = ["1.0", "1.1"]
 LATEST = VERSIONS[-1]
 
 MENU_SECTIONS = ("title info", "select info", "option info", "attract mode", "pause menu",
@@ -389,6 +390,32 @@ def rename_sections_10(p):
                 break
 
 
+# 1.0 rules that are safe to run on any 1.0 file, because they only touch keys 1.0 doesn't
+# read. They fix screenpacks marked 1.0 by earlier versions of this updater.
+RENAMES_10_LEFTOVERS = {
+    "music": [
+        (r"^continueend\.(.+)$", "continue.end.\\1"),
+        (r"^resultslose\.(.+)$", "results.lose.\\1"),
+    ],
+    "title info": [(r"^connecting\.host\.(.+)$", "connecting.\\1")],
+    "dialogue info": [(r"^key\.skip$", "skip.key"), (r"^key\.cancel$", "cancel.key")],
+    "hiscore info": [(r"^title\.text\.([a-z]+)$", "title.\\1.text")],
+    "option info": [(r"^keymenu\.menu\.(.+)$", "keymenu.\\1")],
+}
+
+
+def step_10_leftovers(p):
+    rename_sections_10(p)
+    for bases, pattern, why in DELETES_10:
+        p.delete(bases, pattern, why)
+    for base, rules in RENAMES_10_LEFTOVERS.items():
+        for pattern, targets in rules:
+            p.rename((base,), pattern, targets)
+    for pattern, targets in RENAMES_10["training pause menu"]:
+        if "valuename" in pattern:
+            p.rename(("training pause menu",), pattern, targets)
+
+
 def step_10(p):
     rename_sections_10(p)
 
@@ -614,10 +641,50 @@ def insert_before_tail(sec, lines):
 
 
 # ---------------------------------------------------------------------------
+# 1.1
+# ---------------------------------------------------------------------------
+
+DEFAULT_FONTS_10 = {"font2": "f-6x9.def", "font3": "jg.fnt"}
+
+
+def step_11(p):
+    step_10_leftovers(p)
+    p.rename(("select info",), r"^p([12])\.swap\.snd$", "p\\1.slot.snd")
+    p.rename(("option info",), r"^menu\.valuename\.(yes|enabled)$", "menu.valuename.on")
+    p.rename(("option info",), r"^menu\.valuename\.(no|disabled)$", "menu.valuename.off")
+    add_default_fonts(p)
+
+
+def add_default_fonts(p):
+    """1.0 declared font2 and font3 by default. Keep them for screenpacks that use them."""
+    files = p.doc.find("files")
+    if not files:
+        return
+    declared = {ln.lkey for s in files for ln in s.keys()}
+    used = set()
+    for sec in p.sections():
+        for ln in sec.keys():
+            if ln.lkey.endswith("font") or ln.lkey.endswith(".font"):
+                first = unquote(ln.value)[1].split(",")[0].strip()
+                if first.isdigit():
+                    used.add(f"font{first}")
+    new = [Line.new(k, v) for k, v in DEFAULT_FONTS_10.items() if k in used and k not in declared]
+    if new:
+        sec = files[0]
+        last = max((i for i, ln in enumerate(sec.lines) if ln.key is not None and re.match(r"^font[0-9]+$", ln.key, re.I)), default=None)
+        if last is None:
+            insert_before_tail(sec, new)
+        else:
+            sec.lines[last + 1:last + 1] = [Line.new(n.key, n.value, like=sec.lines[last], comment="") for n in new]
+        for n in new:
+            p.note(sec, f"added {n.key} = {n.value} (1.0 default)")
+
+
+# ---------------------------------------------------------------------------
 # Files and versions
 # ---------------------------------------------------------------------------
 
-STEPS = {"1.0": step_10}
+STEPS = {"1.0": step_10, "1.1": step_11}
 
 
 def parse_version(text):
@@ -689,6 +756,31 @@ def backup_path(path):
     return candidate
 
 
+def choose_target(path, raw):
+    """Console menu. Returns (target, assume) or None to skip the file."""
+    print(f"\n{path}")
+    print(f"ikemenversion: {raw or 'none'}")
+    current = parse_version(raw) if raw else None
+    options = []
+    for v in reversed(VERSIONS):
+        if current is None or vtuple(v) > current:
+            options.append((f"Update to {v}" + (" (latest)" if v == LATEST else ""), (v, None)))
+    if current is None:
+        options.append((f"The file is already a 1.0 screenpack: update it to {LATEST}", (LATEST, "1.0")))
+    if not options:
+        print("Already up to date.")
+        return None
+    for i, (label, _) in enumerate(options, 1):
+        print(f"  {i}) {label}")
+    print("  0) Skip this file")
+    while True:
+        answer = input("Choose [1]: ").strip() or "1"
+        if answer == "0":
+            return None
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][1]
+
+
 def pause():
     try:
         if sys.stdin.isatty():
@@ -720,6 +812,9 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description="Update Ikemen GO screenpacks (system.def).")
     parser.add_argument("paths", nargs="*", help="files to update")
+    parser.add_argument("--target", choices=VERSIONS, help=f"version to update to (default {LATEST})")
+    parser.add_argument("--from", dest="assume", choices=VERSIONS[:-1],
+                        help="treat the files as this version, e.g. a 1.0 screenpack without ikemenversion")
     parser.add_argument("--stdout", action="store_true", help="print the result instead of changing the file")
     parser.add_argument("--quiet", action="store_true", help="only print the summary")
     args = parser.parse_args(argv)
@@ -737,6 +832,7 @@ def main(argv=None):
             print("No file selected.", file=sys.stderr)
             pause()
             return
+    interactive = args.target is None and sys.stdin.isatty() and not args.stdout
     log = (lambda msg: None) if args.quiet else (lambda msg: print(msg, file=sys.stderr))
 
     for path in paths:
@@ -746,7 +842,15 @@ def main(argv=None):
         except OSError as e:
             print(f"{path}: {e}", file=sys.stderr)
             continue
-        new, message = update(data, LATEST, None, log)
+        target, assume = args.target or LATEST, args.assume
+        if interactive:
+            doc = Document(data)
+            if file_kind(doc) == "screenpack":
+                choice = choose_target(path, detect_version(doc)[0])
+                if choice is None:
+                    continue
+                target, assume = choice
+        new, message = update(data, target, assume, log)
         if args.stdout:
             sys.stdout.buffer.write(new if new is not None else data)
             sys.stdout.flush()
@@ -757,7 +861,7 @@ def main(argv=None):
                 f.write(new)
             message += f", backup: {backup}"
         print(f"{path}: {message}", file=sys.stderr)
-    if not args.paths:
+    if interactive or not args.paths:
         pause()
 
 
